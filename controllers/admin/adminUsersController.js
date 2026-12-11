@@ -148,7 +148,8 @@ export const createUser = asyncHandler(async (req, res) => {
 });
 
 export const adjustUserBalance = asyncHandler(async (req, res) => {
-  const rawAction = String(req.body.action || req.body.type || '').trim().toLowerCase();
+  const rawInput = String(req.body.action || req.body.type || '').trim().toLowerCase();
+  const rawAction = ['credit', 'bonus', 'add'].includes(rawInput) ? 'credit' : rawInput;
   if (!['credit', 'debit'].includes(rawAction)) {
     throw new ApiError(422, 'Action must be either credit or debit.');
   }
@@ -177,17 +178,25 @@ export const adjustUserBalance = asyncHandler(async (req, res) => {
   const balanceAfter = round2(updated.balance);
   const balanceBefore = type === 'credit' ? round2(balanceAfter - amount) : round2(balanceAfter + amount);
 
-  await Transaction.create({
-    user: updated._id,
-    type: 'admin_adjustment',
-    amount,
-    balanceBefore,
-    balanceAfter,
-    status: 'completed',
-    reviewedBy: req.user._id,
-    notes: noteText,
-    adminNotes: noteText,
-  });
+  try {
+    await Transaction.create({
+      user: updated._id,
+      type: 'admin_adjustment',
+      amount,
+      balanceBefore,
+      balanceAfter,
+      status: 'completed',
+      reviewedBy: req.user._id,
+      notes: noteText,
+      adminNotes: noteText,
+    });
+  } catch (err) {
+    await User.updateOne(
+      { _id: updated._id },
+      { $inc: { balance: type === 'credit' ? -amount : amount } }
+    ).catch(() => {});
+    throw err;
+  }
 
   res.json({
     success: true,

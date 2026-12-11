@@ -12,7 +12,14 @@ const transactionSchema = new mongoose.Schema(
     amount: { type: Number, required: true, min: 0 },
     balanceBefore: { type: Number, required: true },
     balanceAfter: { type: Number, required: true },
-    utrNumber: { type: String, default: null, unique: true, sparse: true, trim: true },
+    utrNumber: {
+      type: String,
+      trim: true,
+      set: (v) => {
+        const trimmed = v === null || v === undefined ? '' : String(v).trim();
+        return trimmed ? trimmed : undefined;
+      },
+    },
     screenshotPath: { type: String, default: null },
     userQrPath: { type: String, default: null },
     adminProofPath: { type: String, default: null },
@@ -32,6 +39,14 @@ const transactionSchema = new mongoose.Schema(
     notes: { type: String, default: '' },
   },
   { timestamps: true }
+);
+
+transactionSchema.index(
+  { utrNumber: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { utrNumber: { $type: 'string', $gt: '' } },
+  }
 );
 
 const Transaction = mongoose.model('Transaction', transactionSchema);
