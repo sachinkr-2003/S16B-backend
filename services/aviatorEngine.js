@@ -73,14 +73,16 @@ export const generateCrashMultiplier = (manualMultiplier = null) => {
     return round2(manualMultiplier);
   }
 
+  // Idle / showcase auto-mode distribution (when no real users bet):
+  // ~85% rounds fly above 2.00x, ~15% crash occasionally in 1.xx
   const rand = randInt(1, 10000) / 100;
 
-  if (rand <= 8.0) return round2(1.0 + randInt(0, 15) / 100);
-  if (rand <= 56.0) return round2(1.16 + randInt(0, 84) / 100);
-  if (rand <= 82.0) return round2(2.01 + randInt(0, 299) / 100);
-  if (rand <= 92.0) return round2(5.01 + randInt(0, 999) / 100);
-  if (rand <= 98.0) return round2(15.01 + randInt(0, 3499) / 100);
-  return round2(50.01 + randInt(0, 9999) / 100);
+  if (rand <= 4.0) return round2(1.04 + randInt(0, 21) / 100);
+  if (rand <= 15.0) return round2(1.26 + randInt(0, 70) / 100);
+  if (rand <= 55.0) return round2(2.05 + randInt(0, 275) / 100);
+  if (rand <= 80.0) return round2(4.81 + randInt(0, 769) / 100);
+  if (rand <= 94.0) return round2(12.51 + randInt(0, 2249) / 100);
+  return round2(35.01 + randInt(0, 8499) / 100);
 };
 
 export const createNewRound = async (forcedMultiplier = null) => {
@@ -133,34 +135,65 @@ export const optimizeFlightCrashMultiplier = async (round) => {
   if (!bets.length) return;
 
   const setting = await AdminSetting.getCurrent();
+  if (!setting.autoResultMode) return;
+
+  const totalStake = bets.reduce((sum, b) => sum + Number(b.amount || 0), 0);
+  const computeAutoLiability = (crashPoint) =>
+    bets.reduce((sum, b) => {
+      const auto = Number(b.autoCashout || 0);
+      if (auto > 0 && auto < crashPoint) {
+        return sum + Number(b.amount || 0) * auto;
+      }
+      return sum;
+    }, 0);
+
   const houseWin = await shouldHouseWin(setting);
   let crashMultiplier;
 
   if (houseWin) {
     const distinctUsers = new Set(bets.map((b) => String(b.user)));
+    const positiveAutos = bets
+      .map((b) => Number(b.autoCashout || 0))
+      .filter((a) => a > 1.0);
+
     if (distinctUsers.size <= 1) {
-      const autoCashout = Number(bets[0].autoCashout || 0);
-      if (autoCashout > 1.05) {
-        const maxCrash = Math.min(autoCashout - 0.05, 1.15);
-        const upper = Math.max(102, Math.round(maxCrash * 100));
+      const minAuto = positiveAutos.length ? Math.min(...positiveAutos) : 0;
+      if (minAuto > 1.02) {
+        const upper = Math.max(101, Math.min(Math.floor((minAuto - 0.02) * 100), 118));
         crashMultiplier = round2(randInt(101, upper) / 100);
       } else {
-        crashMultiplier = round2(randInt(101, 108) / 100);
+        crashMultiplier = minAuto > 0 && minAuto <= 1.02 ? 1.01 : round2(randInt(101, 114) / 100);
       }
     } else {
-      const sortedBets = [...bets].sort((a, b) => a.amount - b.amount);
-      const minAuto = Number(sortedBets[0].autoCashout || 1.25);
-      const targetCashout = Math.max(1.1, Math.min(minAuto, 1.35));
-      const maxAuto = Number(sortedBets[sortedBets.length - 1].autoCashout || 2.0);
+      const candidates = new Set([1.01, 1.04, 1.08, 1.14, 1.22, 1.32]);
+      for (const a of positiveAutos) {
+        if (a > 1.02 && a <= 1.45) {
+          candidates.add(Math.max(1.01, round2(a - 0.02)));
+        }
+      }
 
-      if (maxAuto > targetCashout) {
-        crashMultiplier = round2(targetCashout + 0.03);
+      const profitable = Array.from(candidates)
+        .filter((c) => computeAutoLiability(c) <= totalStake * 0.55)
+        .map((c) => ({ crash: c, net: totalStake - computeAutoLiability(c) }))
+        .sort((a, b) => b.net - a.net || a.crash - b.crash);
+
+      if (profitable.length > 0) {
+        const bestNet = profitable[0].net;
+        const topOptions = profitable.filter((p) => Math.abs(p.net - bestNet) < 0.01);
+        crashMultiplier = topOptions[randInt(0, topOptions.length - 1)].crash;
       } else {
-        crashMultiplier = round2(randInt(105, 115) / 100);
+        crashMultiplier = 1.01;
       }
     }
   } else {
-    crashMultiplier = round2(randInt(180, 450) / 100);
+    // Occasional player win round with realistic 2x-8.5x flight & extreme liability guard
+    const winRoll = randInt(1, 100);
+    const desired = winRoll <= 80 ? round2(randInt(210, 450) / 100) : round2(randInt(451, 850) / 100);
+    if (computeAutoLiability(desired) <= totalStake * 5.0) {
+      crashMultiplier = desired;
+    } else {
+      crashMultiplier = round2(randInt(205, 340) / 100);
+    }
   }
 
   const flightDurationSeconds = calculateFlightDuration(crashMultiplier);
