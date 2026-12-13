@@ -9,6 +9,8 @@ const userSchema = new mongoose.Schema(
     phone: { type: String, trim: true, sparse: true, unique: true },
     email: { type: String, lowercase: true, trim: true, sparse: true, unique: true },
     password: { type: String, required: true, minlength: 6, select: false },
+    paymentPassword: { type: String, select: false, default: null },
+    hasPaymentPassword: { type: Boolean, default: false },
     balance: { type: Number, default: 0, min: 0 },
     role: { type: String, enum: ['user', 'admin'], default: 'user' },
     adminRole: { type: mongoose.Schema.Types.ObjectId, ref: 'AdminRole', default: null },
@@ -42,11 +44,24 @@ userSchema.pre('save', async function onSave(next) {
   if (this.isModified('password')) {
     this.password = await bcrypt.hash(this.password, 10);
   }
+  if (this.isModified('paymentPassword')) {
+    if (this.paymentPassword) {
+      this.paymentPassword = await bcrypt.hash(this.paymentPassword, 10);
+      this.hasPaymentPassword = true;
+    } else {
+      this.hasPaymentPassword = false;
+    }
+  }
   next();
 });
 
 userSchema.methods.matchPassword = function matchPassword(candidatePassword) {
   return bcrypt.compare(candidatePassword, this.password);
+};
+
+userSchema.methods.matchPaymentPassword = function matchPaymentPassword(candidatePassword) {
+  if (!this.paymentPassword || !candidatePassword) return Promise.resolve(false);
+  return bcrypt.compare(String(candidatePassword), this.paymentPassword);
 };
 
 userSchema.methods.hasPermission = function hasPermission(permission) {

@@ -24,6 +24,27 @@ const dynamicQrFallback = (upiId, upiName) => {
   return `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(`upi://pay?pa=${pa}&pn=${pn}`)}`;
 };
 
+const verifyUserPaymentPassword = async (userId, rawPaymentPassword) => {
+  const userWithPin = await User.findById(userId).select('+paymentPassword');
+  if (!userWithPin) {
+    throw new ApiError(404, 'Account not found.');
+  }
+  if (!userWithPin.hasPaymentPassword || !userWithPin.paymentPassword) {
+    throw new ApiError(
+      422,
+      'Please create your Payment Password first before making a payment.'
+    );
+  }
+  const candidate = String(rawPaymentPassword || '');
+  if (!candidate) {
+    throw new ApiError(422, 'Please enter your Payment Password to verify this transaction.');
+  }
+  const matched = await userWithPin.matchPaymentPassword(candidate);
+  if (!matched) {
+    throw new ApiError(401, 'Incorrect Payment Password. Please check and try again.');
+  }
+};
+
 export const getBalance = asyncHandler(async (req, res) => {
   res.json({ success: true, balance: Number(req.user.balance) });
 });
@@ -42,6 +63,7 @@ export const getDepositInfo = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     balance: Number(req.user.balance),
+    has_payment_password: Boolean(req.user.hasPaymentPassword),
     min_deposit: Number(setting.minDeposit ?? 100),
     max_deposit: Number(setting.maxDeposit ?? 50000),
     upi_id: setting.upiId || '',
@@ -88,6 +110,8 @@ export const submitDeposit = asyncHandler(async (req, res) => {
   if (!req.file) {
     throw new ApiError(422, 'Payment screenshot proof is required.');
   }
+
+  await verifyUserPaymentPassword(req.user._id, req.body.payment_password);
 
   const dupUtr = await Transaction.findOne({ utrNumber });
   if (dupUtr) {
@@ -138,6 +162,7 @@ export const getWithdrawInfo = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     balance: Number(req.user.balance),
+    has_payment_password: Boolean(req.user.hasPaymentPassword),
     min_withdrawal: Number(setting.minWithdrawal ?? 200),
     recent_withdrawals: recentWithdrawals,
   });
@@ -165,6 +190,8 @@ export const submitWithdrawal = asyncHandler(async (req, res) => {
       'Please upload your Payment QR Code or enter UPI ID / complete Bank Account details.'
     );
   }
+
+  await verifyUserPaymentPassword(req.user._id, req.body.payment_password);
 
   const updatedUser = await User.findOneAndUpdate(
     { _id: req.user._id, balance: { $gte: amount } },

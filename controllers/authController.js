@@ -16,6 +16,7 @@ const formatUser = (user) => ({
   role: user.role,
   status: user.status,
   referral_code: user.referralCode,
+  has_payment_password: Boolean(user.hasPaymentPassword),
   admin_role: user.adminRole
     ? {
         id: String(user.adminRole._id || user.adminRole),
@@ -177,5 +178,107 @@ export const getMe = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     user: formatUser(req.user),
+  });
+});
+
+const updateLoginPasswordForUser = async (userId, body, requireAdmin = false) => {
+  const currentPassword = String(body.current_password || '');
+  const newPassword = String(body.new_password || '');
+  const confirmPassword = String(body.confirm_password || '');
+
+  if (!currentPassword || !newPassword || !confirmPassword) {
+    throw new ApiError(422, 'Current password, new password, and confirm password are required.');
+  }
+  if (newPassword.length < 6) {
+    throw new ApiError(422, 'New password must be at least 6 characters.');
+  }
+  if (newPassword !== confirmPassword) {
+    throw new ApiError(422, 'New password and confirm password do not match.');
+  }
+  if (newPassword === currentPassword) {
+    throw new ApiError(422, 'New password must be different from your current password.');
+  }
+
+  const user = await User.findById(userId).select('+password').populate('adminRole');
+  if (!user) {
+    throw new ApiError(404, 'Account not found.');
+  }
+  if (requireAdmin && user.role !== 'admin') {
+    throw new ApiError(403, 'Administrator privileges required.');
+  }
+  if (!(await user.matchPassword(currentPassword))) {
+    throw new ApiError(401, 'Current password is incorrect.');
+  }
+
+  user.password = newPassword;
+  await user.save();
+  return user;
+};
+
+export const changePassword = asyncHandler(async (req, res) => {
+  await updateLoginPasswordForUser(req.user._id, req.body, false);
+  res.json({
+    success: true,
+    message: 'Login password updated successfully!',
+  });
+});
+
+export const adminChangePassword = asyncHandler(async (req, res) => {
+  await updateLoginPasswordForUser(req.user._id, req.body, true);
+  res.json({
+    success: true,
+    message: 'Administrator password updated successfully!',
+  });
+});
+
+export const setOrChangePaymentPassword = asyncHandler(async (req, res) => {
+  const paymentPassword = String(req.body.payment_password || '');
+  const confirmPaymentPassword = String(req.body.confirm_payment_password || '');
+  const currentPaymentPassword = String(req.body.current_payment_password || '');
+  const loginPassword = String(req.body.login_password || '');
+
+  if (!paymentPassword || !confirmPaymentPassword) {
+    throw new ApiError(422, 'Payment password and confirmation are required.');
+  }
+  if (paymentPassword.length < 4 || paymentPassword.length > 20) {
+    throw new ApiError(422, 'Payment password must be between 4 and 20 characters.');
+  }
+  if (paymentPassword !== confirmPaymentPassword) {
+    throw new ApiError(422, 'Payment password and confirmation do not match.');
+  }
+
+  const user = await User.findById(req.user._id).select('+password +paymentPassword').populate('adminRole');
+  if (!user) {
+    throw new ApiError(404, 'Account not found.');
+  }
+
+  if (user.hasPaymentPassword || user.paymentPassword) {
+    let verified = false;
+    if (currentPaymentPassword && (await user.matchPaymentPassword(currentPaymentPassword))) {
+      verified = true;
+    } else if (loginPassword && (await user.matchPassword(loginPassword))) {
+      verified = true;
+    }
+    if (!verified) {
+      throw new ApiError(
+        401,
+        'Please enter your valid current payment password (or account login password) to update it.'
+      );
+    }
+  } else if (loginPassword) {
+    if (!(await user.matchPassword(loginPassword))) {
+      throw new ApiError(401, 'Account login password is incorrect.');
+    }
+  }
+
+  user.paymentPassword = paymentPassword;
+  await user.save();
+
+  res.json({
+    success: true,
+    message: user.hasPaymentPassword
+      ? 'Payment password saved successfully! Use it to verify deposits and withdrawals.'
+      : 'Payment password updated successfully!',
+    user: formatUser(user),
   });
 });
