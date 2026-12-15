@@ -73,16 +73,13 @@ export const generateCrashMultiplier = (manualMultiplier = null) => {
     return round2(manualMultiplier);
   }
 
-  // Idle / showcase auto-mode distribution (when no real users bet):
-  // ~85% rounds fly above 2.00x, ~15% crash occasionally in 1.xx
+  // Idle / showcase auto-mode (0 real bets): always fly randomly above 2.00x
   const rand = randInt(1, 10000) / 100;
 
-  if (rand <= 4.0) return round2(1.04 + randInt(0, 21) / 100);
-  if (rand <= 15.0) return round2(1.26 + randInt(0, 70) / 100);
-  if (rand <= 55.0) return round2(2.05 + randInt(0, 275) / 100);
-  if (rand <= 80.0) return round2(4.81 + randInt(0, 769) / 100);
-  if (rand <= 94.0) return round2(12.51 + randInt(0, 2249) / 100);
-  return round2(35.01 + randInt(0, 8499) / 100);
+  if (rand <= 45.0) return round2(2.05 + randInt(0, 245) / 100);
+  if (rand <= 75.0) return round2(4.51 + randInt(0, 599) / 100);
+  if (rand <= 92.0) return round2(10.51 + randInt(0, 1749) / 100);
+  return round2(28.01 + randInt(0, 9199) / 100);
 };
 
 export const createNewRound = async (forcedMultiplier = null) => {
@@ -155,25 +152,29 @@ export const optimizeFlightCrashMultiplier = async (round) => {
     const positiveAutos = bets
       .map((b) => Number(b.autoCashout || 0))
       .filter((a) => a > 1.0);
+    const hasManualHold = bets.some((b) => !b.autoCashout || Number(b.autoCashout) <= 0);
 
     if (distinctUsers.size <= 1) {
       const minAuto = positiveAutos.length ? Math.min(...positiveAutos) : 0;
       if (minAuto > 1.02) {
-        const upper = Math.max(101, Math.min(Math.floor((minAuto - 0.02) * 100), 118));
-        crashMultiplier = round2(randInt(101, upper) / 100);
+        const cap = hasManualHold ? 1.05 : 1.12;
+        const upper = Math.max(100, Math.min(Math.floor((minAuto - 0.02) * 100), Math.round(cap * 100)));
+        crashMultiplier = round2(randInt(100, upper) / 100);
+      } else if (minAuto > 0) {
+        crashMultiplier = 1.0;
       } else {
-        crashMultiplier = minAuto > 0 && minAuto <= 1.02 ? 1.01 : round2(randInt(101, 114) / 100);
+        crashMultiplier = round2(randInt(100, 105) / 100);
       }
     } else {
-      const candidates = new Set([1.01, 1.04, 1.08, 1.14, 1.22, 1.32]);
+      const candidates = new Set([1.0, 1.02, 1.05, 1.09, 1.14, 1.22, 1.32]);
       for (const a of positiveAutos) {
         if (a > 1.02 && a <= 1.45) {
-          candidates.add(Math.max(1.01, round2(a - 0.02)));
+          candidates.add(Math.max(1.0, round2(a - 0.02)));
         }
       }
 
       const profitable = Array.from(candidates)
-        .filter((c) => computeAutoLiability(c) <= totalStake * 0.55)
+        .filter((c) => computeAutoLiability(c) <= totalStake * 0.45)
         .map((c) => ({ crash: c, net: totalStake - computeAutoLiability(c) }))
         .sort((a, b) => b.net - a.net || a.crash - b.crash);
 
@@ -182,17 +183,17 @@ export const optimizeFlightCrashMultiplier = async (round) => {
         const topOptions = profitable.filter((p) => Math.abs(p.net - bestNet) < 0.01);
         crashMultiplier = topOptions[randInt(0, topOptions.length - 1)].crash;
       } else {
-        crashMultiplier = 1.01;
+        crashMultiplier = 1.0;
       }
     }
   } else {
-    // Occasional player win round with realistic 2x-8.5x flight & extreme liability guard
+    // Occasional player win round (kept controlled so overall house profit stays strong)
     const winRoll = randInt(1, 100);
-    const desired = winRoll <= 80 ? round2(randInt(210, 450) / 100) : round2(randInt(451, 850) / 100);
-    if (computeAutoLiability(desired) <= totalStake * 5.0) {
+    const desired = winRoll <= 75 ? round2(randInt(205, 295) / 100) : round2(randInt(296, 360) / 100);
+    if (computeAutoLiability(desired) <= totalStake * 2.8) {
       crashMultiplier = desired;
     } else {
-      crashMultiplier = round2(randInt(205, 340) / 100);
+      crashMultiplier = round2(randInt(185, 235) / 100);
     }
   }
 
@@ -346,23 +347,39 @@ export const getCurrentRound = async () => {
         await activeRound.save();
       }
     } else if (now < activeRound.crashTime) {
-      status = 'flying';
       if (activeRound.status !== 'flying') {
         await optimizeFlightCrashMultiplier(activeRound);
-        activeRound.status = 'flying';
-        await activeRound.save();
       }
+      if (now >= activeRound.crashTime) {
+        status = 'crashed';
+        remainingCooldownSeconds = Math.max(
+          0,
+          round1((activeRound.endTime.getTime() - now.getTime()) / 1000)
+        );
+        currentMultiplier = Number(activeRound.crashMultiplier);
+        if (activeRound.status !== 'crashed') {
+          activeRound.status = 'crashed';
+          await activeRound.save();
+          await processCrashedBets(activeRound);
+        }
+      } else {
+        status = 'flying';
+        if (activeRound.status !== 'flying') {
+          activeRound.status = 'flying';
+          await activeRound.save();
+        }
 
-      flightElapsedSeconds = Math.max(
-        0,
-        round2((now.getTime() - activeRound.flightStartTime.getTime()) / 1000)
-      );
-      currentMultiplier = calculateMultiplierAtTime(
-        flightElapsedSeconds,
-        Number(activeRound.crashMultiplier)
-      );
+        flightElapsedSeconds = Math.max(
+          0,
+          round2((now.getTime() - activeRound.flightStartTime.getTime()) / 1000)
+        );
+        currentMultiplier = calculateMultiplierAtTime(
+          flightElapsedSeconds,
+          Number(activeRound.crashMultiplier)
+        );
 
-      await processAutoCashouts(activeRound, currentMultiplier);
+        await processAutoCashouts(activeRound, currentMultiplier);
+      }
     } else if (now < activeRound.endTime) {
       status = 'crashed';
       remainingCooldownSeconds = Math.max(
